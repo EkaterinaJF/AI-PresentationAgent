@@ -19,13 +19,14 @@ from pptx.dml.color import RGBColor
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from ddgs import DDGS
+from scipy.interpolate import make_interp_spline
 
 # ============================================================
 # 1. НАСТРОЙКА МОДЕЛИ (LLM)
 # ============================================================
 
 llm = ChatOllama(
-    model="hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
+    model="rusmind",
     base_url="http://127.0.0.1:11434",
     temperature=0.3
 )
@@ -222,7 +223,67 @@ def diagram_agent(data: dict, filename: str, bg_color: str = "#ffffff", text_col
         print(f"   ✅ [DIAGRAM] Функция '{formula}' сохранена: {filename}")
         return filename
     # ------------------------------------------------
-
+    # --- ПЛАВНАЯ КРИВАЯ (smooth) ---
+    if chart_type == "smooth":
+        x_label = data.get("x_label", "")
+        y_label = data.get("y_label", "")
+        categories = data.get("categories", [])
+        series = data.get("series", [])
+        
+        if not categories or not series:
+            # Если данных нет — рисуем заглушку
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.text(0.5, 0.5, "Нет данных для графика", ha='center', va='center', fontsize=20, color=text_color, transform=ax.transAxes)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            return filename
+        
+        try:
+            x = np.array([float(val) for val in categories])
+            y = np.array([float(val) for val in series[0].get("data", [])])
+            
+            # Сортируем по X (важно для сплайна)
+            sort_idx = np.argsort(x)
+            x = x[sort_idx]
+            y = y[sort_idx]
+            
+            # Создаём плавную кривую через сплайн
+            if len(x) >= 4:
+                spline = make_interp_spline(x, y, k=3)
+                x_new = np.linspace(x.min(), x.max(), 300)
+                y_new = spline(x_new)
+            else:
+                # Если точек мало — просто соединяем линией
+                x_new = x
+                y_new = y
+            
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.plot(x_new, y_new, color="#4A90E2", linewidth=2)
+            ax.scatter(x, y, color="#4A90E2", s=50)  # Показываем исходные точки
+            ax.set_title(title, fontsize=14, color=text_color)
+            ax.set_xlabel(x_label, fontsize=10, color=text_color)
+            ax.set_ylabel(y_label, fontsize=10, color=text_color)
+            ax.grid(True, alpha=0.3)
+            
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            print(f"   ✅ [DIAGRAM] Плавная кривая сохранена: {filename}")
+            return filename
+        except Exception as e:
+            print(f"   ⚠️ [DIAGRAM] Ошибка в smooth: {e}")
+            # Если ошибка — рисуем заглушку
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.text(0.5, 0.5, "Ошибка в данных", ha='center', va='center', fontsize=20, color=text_color, transform=ax.transAxes)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            return filename
+    # ------------------------------------------------
     # Для line и bar рисуем через matplotlib
 
     fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
@@ -285,10 +346,9 @@ def diagram_agent(data: dict, filename: str, bg_color: str = "#ffffff", text_col
 def stylist_agent(user_request: str) -> dict:
     """Анализирует промпт и подбирает оформление презентации."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Ты — креативный дизайнер презентаций. Пользователь опишет, 
-        какую презентацию он хочет. Ты должен подобрать оформление и вернуть JSON.
+                ("system", """Ты — креативный дизайнер презентаций. Верни ТОЛЬКО валидный JSON.
 
-        Формат ответа (строго JSON, без пояснений):
+        Формат:
         {{
             "background_color": "#rrggbb",
             "text_color": "#rrggbb",
@@ -299,29 +359,25 @@ def stylist_agent(user_request: str) -> dict:
             "style_prompt": "общий стиль для картинок (на английском)"
         }}
 
-        ПРАВИЛО для style_prompt:
-        - Опиши общий визуальный стиль презентации на английском (например, "photorealistic, cinematic, dark cosmic", "flat vector, bright colors, cartoon", "minimalist, clean, corporate").
-
         ПРАВИЛА:
-        1. Если пользователь указал что-то явно — учти это.
-        2. Если что-то не указал — подбери самостоятельно.
-        3. НЕ используй одни и те же цвета для разных тем.
-        4. Думай о теме, аудитории, настроении презентации.
+        1. Учитывай пожелания пользователя, если они есть.
+        2. Если не указано — подбери по теме, аудитории и настроению.
+        3. Не используй одни и те же цвета для разных тем.
+        4. Контраст: тёмный фон → светлый текст, светлый фон → тёмный текст.
+        5. style_prompt: опиши стиль для картинок (например, "photorealistic, cinematic, dark cosmic", "flat vector, bright colors, cartoon", "vintage, sepia, historical").
 
-        КРИТИЧЕСКОЕ ПРАВИЛО КОНТРАСТА:
-        - Если фон тёмный — текст должен быть светлым.
-        - Если фон светлый — текст должен быть тёмным.
-
-        Для шрифта используй ТОЛЬКО один из этих вариантов:
+        Шрифты (только из списка):
         - "arial.ttf"
         - "calibri.ttf"
         - "times.ttf"
         - "georgia.ttf"
         - "verdana.ttf"
+        - "tahoma.ttf"
+        - "trebuchet.ttf"
 
-        Размеры шрифтов: title — от 28 до 36, body — от 16 до 20.
+        Размеры: title — 28–36, body — 16–20.
 
-        Никаких пояснений до или после JSON. Только валидный JSON."""),
+        Никаких пояснений до или после JSON."""),
         ("user", "{input}")
     ])
     
@@ -345,80 +401,54 @@ def stylist_agent(user_request: str) -> dict:
 def text_agent(user_request: str) -> dict:
     """Генерирует структуру презентации с английскими промптами для картинок."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Ты — генератор презентаций. Твоя задача — вернуть JSON.
+        ("system", """Ты — генератор презентаций. Верни ТОЛЬКО валидный JSON, без пояснений.
 
-        Формат ответа:
+        Формат:
         {{
             "title_mode": "default" | "none" | "standard",
             "first_slide_is_title": true | false,
-            "presentation_title": "Название презентации",
+            "presentation_title": "Название",
             "title_slide_content": "Автор, город, дата (если указаны)",
             "slides": [
-                {{"title": "Заголовок", "content": "Текст", "visual_type": "generated|stock|diagram|none", "visual_data": "данные"}}
+                {{"title": "Заголовок", "content": "Текст", "visual_type": "generated|stock|diagram|table|none", "visual_data": "данные"}}
             ]
         }}
 
-        ПРАВИЛА ДЛЯ ТИТУЛЬНОГО ЛИСТА:
-        1. Если пользователь НЕ говорил про титульный лист:
-           → title_mode: "default", first_slide_is_title: false
-           (Если указан автор/город, запиши их в title_slide_content. Если НЕ указан — оставь пустую строку "").
+        КРИТИЧЕСКОЕ ПРАВИЛО:
+        - Не используй переносы строк (Enter) и LaTeX-символы (\\n, \\pi, \\frac) внутри значений.
+        - Весь текст — в одну строку.
 
-        2. Если пользователь перечислил слайды и ПЕРВЫЙ из них — «титульный»:
-           → title_mode: "none", first_slide_is_title: true
-           (Если указан автор/город, запиши их в title_slide_content. Если НЕ указан — оставь пустую строку "").
+        ТИТУЛЬНЫЙ ЛИСТ:
+        1. Не говорили про титульный → title_mode: "default", first_slide_is_title: false.
+        2. Первый слайд в списке — «титульный» → title_mode: "none", first_slide_is_title: true.
+        3. Отдельно просят титульный, темы с 1-го → title_mode: "standard", first_slide_is_title: false.
+        4. Сказали «без титульного» → title_mode: "none", first_slide_is_title: false.
+        (Если указан автор/город — запиши в title_slide_content).
 
-        3. Если пользователь ОТДЕЛЬНО просит титульный, а темы идут с 1-го:
-           → title_mode: "standard", first_slide_is_title: false
-           (Если указан автор/город, запиши их в title_slide_content. Если НЕ указан — оставь пустую строку "").
-
-        4. Если пользователь сказал «без титульного»:
-           → title_mode: "none", first_slide_is_title: false
-           (title_slide_content оставь пустым).
-
-        ПРАВИЛА ДЛЯ СЛАЙДОВ:
+        СЛАЙДЫ:
         - Заголовки: до 9 слов, без точек и двоеточий.
-        - content: Если пользователь указал количество предложений на слайд (например, "по 2-4 предложения"), СТРОГО следуй этому. Если не указал — пиши 6-7 предложений.
-        - visual_type: 
-          - "generated" — художественная картинка (промпт на английском, до 10 слов).
-          - "stock" — ТОЧНАЯ схема или изображение (анатомия, устройство механизмов, портреты реальных людей, карты, исторические фото, схемы с подписями), запрос пиши на русском.
+        - content: если указано количество предложений — следуй; иначе 6-7.
+        - visual_type:
+          - "generated" — художественная картинка (промпт на английском, до 10 слов). 
+            Используй по умолчанию для всех текстовых слайдов, если пользователь не просил иное.
+          - "stock" — точная схема/портрет (запрос на русском).
           - "diagram" — график (объект с chart_type, title, categories, series).
-          ВАЖНО: если пользователь просит «схему» или «принцип работы», это НЕ diagram, а stock.
-          - "table" — таблица с данными (строки и столбцы). Используй, когда нужно показать структурированные данные (сравнение, список, бюджет).
-          - "none" — без картинки.
+          - "table" — таблица (объект с columns, rows, title).
+          - "none" — без картинки. Используй ТОЛЬКО если пользователь явно просит слайд без картинки.
+        - ВАЖНО: «схему» или «принцип работы» → stock, а не diagram.
 
-        ОСОБОЕ ПРАВИЛО ДЛЯ "table":
-        Если visual_type = "table", поле visual_data ДОЛЖНО быть объектом (словарём):
-        {{
-            "columns": ["Заголовок 1", "Заголовок 2", ...],
-            "rows": [
-                ["значение 1", "значение 2", ...],
-                ["значение 1", "значение 2", ...]
-            ],
-            "title": "Название таблицы"
-        }}
-        Количество элементов в каждой строке ДОЛЖНО совпадать с количеством столбцов.
+        ПРАВИЛО ДЛЯ "table":
+        visual_data = {{"columns": [...], "rows": [[...], [...]], "title": "..."}}
+        Количество элементов в строке = количеству столбцов.
 
-        ОСОБОЕ ПРАВИЛО для математических функций:
-        Если пользователь просит нарисовать график функции (синусоида, парабола, гипербола, косинус, логарифм и т.д.):
-        → visual_type: "diagram"
-        → visual_data: {{
-            "chart_type": "function",
-            "title": "Название графика",
-            "formula": "sin(x)",
-            "x_min": -10,
-            "x_max": 10,
-            "x_label": "X",
-            "y_label": "Y"
-        }}
-        Примеры формул: "sin(x)", "cos(x)", "x**2", "1/x", "sqrt(x)", "log(x)", "exp(x)".
+        ПРАВИЛО ДЛЯ ФУНКЦИЙ:
+        Если просят график функции (синусоида, парабола, гипербола, косинус, логарифм):
+        visual_type: "diagram", visual_data = {{"chart_type": "function", "title": "...", "formula": "sin(x)", "x_min": -10, "x_max": 10, "x_label": "X", "y_label": "Y"}}
+        Формулы: "sin(x)", "cos(x)", "x**2", "1/x", "sqrt(x)", "log(x)", "exp(x)".
 
-        ВАЖНОЕ ПРАВИЛО ДЛЯ ДЕТЕЙ:
-        - Если аудитория — дети (малыши, школьники), НЕ ИСПОЛЬЗУЙ visual_type: "diagram". 
-          Вместо графиков используй "generated" (картинки) или "none" (только текст).
-        Верни ТОЛЬКО валидный JSON, без пояснений."""),
+        ВАЖНО ДЛЯ ДЕТЕЙ:
+        Если аудитория — дети (малыши, школьники), НЕ используй "diagram". Только "generated" или "none"."""),
         ("user", "{input}")
-
-        
     ])
     
     chain = prompt | llm | StrOutputParser()
@@ -450,32 +480,17 @@ def controller_agent(data: dict, user_request: str = "") -> dict:
             data["title_mode"] = "none"
             data["first_slide_is_title"] = False
     # --------------------------------------------
-    
+
     # --- ПРОВЕРКА ЛОГИЧЕСКОГО КОНФЛИКТА ТИТУЛЬНОГО ---
     title_mode = data.get("title_mode")
     first_slide_is_title = data.get("first_slide_is_title")
     
     if title_mode == "standard" and first_slide_is_title:
         print("   ⚠️ Контроллер: Конфликт! title_mode='standard' и first_slide_is_title=True одновременно.")
-        print("   🔧 Исправляю: отключаю first_slide_is_title и удаляю дублирующий слайд.")
+        print("   🔧 Исправляю: отключаю first_slide_is_title, слайды не трогаю.")
         data["first_slide_is_title"] = False
-        if data.get("slides"):
-            data["slides"].pop(0)
+        # НЕ удаляем слайд! (было data["slides"].pop(0), убрали)
     # ---------------------------------------------------
-
-    # --- ОПРЕДЕЛЯЕМ, ДЕТСКАЯ ЛИ ЭТО ПРЕЗЕНТАЦИЯ ---
-    is_kids_presentation = any(word in user_request.lower() for word in ["малыш", "ребен", "дет", "школьник"])
-    
-    for i, slide in enumerate(data.get("slides", [])):
-        visual_type = slide.get("visual_type")
-        visual_data = slide.get("visual_data", "")
-        
-        # --- ЗАПРЕТ ГРАФИКОВ ДЛЯ ДЕТЕЙ ---
-        if is_kids_presentation and visual_type == "diagram":
-            print(f"   ⚠️ Контроллер: Слайд {i+1}. Детская презентация не должна содержать графиков. Меняю на картинку.")
-            slide["visual_type"] = "generated"
-            slide["visual_data"] = "cute cartoon illustration, bright colors, for kids"
-        # ---------------------------------
         
         # --- ОТЛАДКА: смотрим, что приходит для таблиц ---
         if visual_type == "table":

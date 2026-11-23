@@ -7,3 +7,5 @@ vae/
 .env
 hf_cache/
 test_*.png
+images_backup/
+presentation_data.json

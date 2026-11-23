@@ -21,7 +21,7 @@ st.title("🤖 AI Генератор и Редактор Презентаций"
 if st.session_state.current_data is None:
     st.markdown("Опишите, какую презентацию вы хотите, и нажмите «Сгенерировать».")
     user_request = st.text_area("Ваш запрос:", value=st.session_state.user_request, height=150)
-    
+    st.info("💡 Если нужна таблица, функция, график или диаграмма — укажите в промпте номер слайда (например: «3 слайд — таблица» или «2 слайд — функция»), а данные введёте позже в редакторе.")
     if st.button("🚀 Сгенерировать", type="primary"):
         if not user_request.strip():
             st.warning("Пожалуйста, введите запрос.")
@@ -60,6 +60,106 @@ else:
     
     for i, slide in enumerate(data.get("slides", [])):
         st.markdown(f"**Слайд {i+1}: {slide.get('title', 'Без заголовка')}**")
+        
+        # --- ВЫБОР ТИПА ВИЗУАЛА И ВВОД ДАННЫХ ---
+        current_type = slide.get("visual_type", "none")
+        type_options = ["none", "generated", "stock", "diagram", "table", "function"]
+        selected_type = st.selectbox(
+            "Тип визуала:",
+            type_options,
+            index=type_options.index(current_type) if current_type in type_options else 0,
+            key=f"type_select_{i}"
+        )
+        
+        if selected_type != current_type:
+            slide["visual_type"] = selected_type
+            slide["visual_data"] = {}
+            st.rerun()
+        
+        # Поля для таблицы
+        if selected_type == "table":
+            st.markdown("**Введите данные таблицы:**")
+            columns_input = st.text_input(
+                "Столбцы (через запятую):",
+                value=", ".join(slide.get("visual_data", {}).get("columns", [])),
+                key=f"table_cols_{i}"
+            )
+            rows_input = st.text_area(
+                "Строки (каждая строка — с новой линии, ячейки через запятую):",
+                value="\n".join([", ".join(row) for row in slide.get("visual_data", {}).get("rows", [])]),
+                key=f"table_rows_{i}"
+            )
+            if st.button("Применить таблицу", key=f"apply_table_{i}"):
+                columns = [c.strip() for c in columns_input.split(",")]
+                rows = [[c.strip() for c in row.split(",")] for row in rows_input.split("\n") if row.strip()]
+                slide["visual_data"] = {"columns": columns, "rows": rows, "title": slide.get("title", "Таблица")}
+                st.success("Таблица обновлена!")
+                st.rerun()
+        
+        # Поля для функции
+        elif selected_type == "function":
+            st.markdown("**Введите функцию:**")
+            formula = st.text_input("Формула (например: sin(x)):", value=slide.get("visual_data", {}).get("formula", "sin(x)"), key=f"func_formula_{i}")
+            x_min = st.number_input("x_min:", value=slide.get("visual_data", {}).get("x_min", -10), key=f"func_xmin_{i}")
+            x_max = st.number_input("x_max:", value=slide.get("visual_data", {}).get("x_max", 10), key=f"func_xmax_{i}")
+            if st.button("Применить функцию", key=f"apply_func_{i}"):
+                slide["visual_data"] = {
+                    "chart_type": "function", "title": slide.get("title", "График"),
+                    "formula": formula, "x_min": x_min, "x_max": x_max,
+                    "x_label": "X", "y_label": "Y"
+                }
+                st.success("Функция обновлена!")
+                st.rerun()
+        
+        # Поля для диаграммы (упрощённо)
+        elif selected_type == "diagram":
+            st.markdown("**Введите данные графика:**")
+            
+            # Названия осей
+            col_x, col_y = st.columns(2)
+            with col_x:
+                x_label = st.text_input("Название оси X:", value=slide.get("visual_data", {}).get("x_label", "X"), key=f"diag_xlabel_{i}")
+            with col_y:
+                y_label = st.text_input("Название оси Y:", value=slide.get("visual_data", {}).get("y_label", "Y"), key=f"diag_ylabel_{i}")
+            
+            # Тип графика
+            chart_type = st.selectbox("Тип графика:", ["bar", "line", "smooth"], key=f"chart_type_{i}")
+            
+            # Инициализация точек
+            if f"points_list_{i}" not in st.session_state:
+                existing_cats = slide.get("visual_data", {}).get("categories", [])
+                existing_vals = slide.get("visual_data", {}).get("series", [{}])[0].get("data", []) if slide.get("visual_data", {}).get("series") else []
+                if existing_cats and existing_vals:
+                    st.session_state[f"points_list_{i}"] = [{"x": str(x), "y": str(y)} for x, y in zip(existing_cats, existing_vals)]
+                else:
+                    st.session_state[f"points_list_{i}"] = [{"x": "", "y": ""}, {"x": "", "y": ""}]
+            
+            points = st.session_state[f"points_list_{i}"]
+            
+            st.markdown("**Точки (X, Y):**")
+            for j in range(len(points)):
+                col_x_val, col_y_val = st.columns(2)
+                with col_x_val:
+                    points[j]["x"] = st.text_input(f"X{j+1}", value=points[j]["x"], key=f"point_x_{i}_{j}", label_visibility="collapsed", placeholder="например: 1.5")
+                with col_y_val:
+                    points[j]["y"] = st.text_input(f"Y{j+1}", value=points[j]["y"], key=f"point_y_{i}_{j}", label_visibility="collapsed", placeholder="например: 10")
+            
+            # Автосохранение при вводе
+            valid_points = [p for p in points if p["x"] and p["y"]]
+            if valid_points:
+                slide["visual_data"] = {
+                    "chart_type": chart_type,
+                    "title": slide.get("title", "График"),
+                    "x_label": x_label,
+                    "y_label": y_label,
+                    "categories": [p["x"] for p in valid_points],
+                    "series": [{"name": "Данные", "data": [p["y"] for p in valid_points]}]
+                }
+            
+            if st.button("➕ Добавить точку", key=f"add_point_{i}"):
+                st.session_state[f"points_list_{i}"].append({"x": "", "y": ""})
+                st.rerun()
+        # ------------------------------------------
         
         col1, col2 = st.columns([1, 2])
         
