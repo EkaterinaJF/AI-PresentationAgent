@@ -61,9 +61,9 @@ else:
     for i, slide in enumerate(data.get("slides", [])):
         st.markdown(f"**Слайд {i+1}: {slide.get('title', 'Без заголовка')}**")
         
-        # --- ВЫБОР ТИПА ВИЗУАЛА И ВВОД ДАННЫХ ---
+        # --- ВЫБОР ТИПА ВИЗУАЛА И ВВОД ДАННЫХ ---di
         current_type = slide.get("visual_type", "none")
-        type_options = ["none", "generated", "stock", "diagram", "table", "function"]
+        type_options = ["none", "generated", "stock", "diagram", "table"]
         selected_type = st.selectbox(
             "Тип визуала:",
             type_options,
@@ -96,69 +96,92 @@ else:
                 st.success("Таблица обновлена!")
                 st.rerun()
         
-        # Поля для функции
-        elif selected_type == "function":
-            st.markdown("**Введите функцию:**")
-            formula = st.text_input("Формула (например: sin(x)):", value=slide.get("visual_data", {}).get("formula", "sin(x)"), key=f"func_formula_{i}")
-            x_min = st.number_input("x_min:", value=slide.get("visual_data", {}).get("x_min", -10), key=f"func_xmin_{i}")
-            x_max = st.number_input("x_max:", value=slide.get("visual_data", {}).get("x_max", 10), key=f"func_xmax_{i}")
-            if st.button("Применить функцию", key=f"apply_func_{i}"):
-                slide["visual_data"] = {
-                    "chart_type": "function", "title": slide.get("title", "График"),
-                    "formula": formula, "x_min": x_min, "x_max": x_max,
-                    "x_label": "X", "y_label": "Y"
-                }
-                st.success("Функция обновлена!")
-                st.rerun()
-        
-        # Поля для диаграммы (упрощённо)
+        # Поля для диаграммы / функции
         elif selected_type == "diagram":
             st.markdown("**Введите данные графика:**")
             
-            # Названия осей
-            col_x, col_y = st.columns(2)
-            with col_x:
-                x_label = st.text_input("Название оси X:", value=slide.get("visual_data", {}).get("x_label", "X"), key=f"diag_xlabel_{i}")
-            with col_y:
-                y_label = st.text_input("Название оси Y:", value=slide.get("visual_data", {}).get("y_label", "Y"), key=f"diag_ylabel_{i}")
+            # Тип графика (включая function)
+            # --- ИНИЦИАЛИЗАЦИЯ chart_type ИЗ ДАННЫХ ---
+            current_chart_type = slide.get("visual_data", {}).get("chart_type", "bar")
+            chart_options = ["bar", "line", "smooth", "function", "pie"]
+            chart_type = st.selectbox(
+                "Тип графика:",
+                chart_options,
+                index=chart_options.index(current_chart_type) if current_chart_type in chart_options else 0,
+                key=f"chart_type_{i}"
+            )
+            # ------------------------------------------
             
-            # Тип графика
-            chart_type = st.selectbox("Тип графика:", ["bar", "line", "smooth"], key=f"chart_type_{i}")
-            
-            # Инициализация точек
-            if f"points_list_{i}" not in st.session_state:
-                existing_cats = slide.get("visual_data", {}).get("categories", [])
-                existing_vals = slide.get("visual_data", {}).get("series", [{}])[0].get("data", []) if slide.get("visual_data", {}).get("series") else []
-                if existing_cats and existing_vals:
-                    st.session_state[f"points_list_{i}"] = [{"x": str(x), "y": str(y)} for x, y in zip(existing_cats, existing_vals)]
-                else:
-                    st.session_state[f"points_list_{i}"] = [{"x": "", "y": ""}, {"x": "", "y": ""}]
-            
-            points = st.session_state[f"points_list_{i}"]
-            
-            st.markdown("**Точки (X, Y):**")
-            for j in range(len(points)):
-                col_x_val, col_y_val = st.columns(2)
-                with col_x_val:
-                    points[j]["x"] = st.text_input(f"X{j+1}", value=points[j]["x"], key=f"point_x_{i}_{j}", label_visibility="collapsed", placeholder="например: 1.5")
-                with col_y_val:
-                    points[j]["y"] = st.text_input(f"Y{j+1}", value=points[j]["y"], key=f"point_y_{i}_{j}", label_visibility="collapsed", placeholder="например: 10")
-            
-            # Автосохранение при вводе
-            valid_points = [p for p in points if p["x"] and p["y"]]
-            if valid_points:
+            if chart_type == "function":
+                # --- ПОЛЯ ДЛЯ ФОРМУЛЫ ---
+                formula = st.text_input("Формула (например: sin(x)):", value=slide.get("visual_data", {}).get("formula", "sin(x)"), key=f"func_formula_{i}")
+                col_min, col_max = st.columns(2)
+                with col_min:
+                    x_min = st.number_input("x_min:", value=slide.get("visual_data", {}).get("x_min", -10), key=f"func_xmin_{i}")
+                with col_max:
+                    x_max = st.number_input("x_max:", value=slide.get("visual_data", {}).get("x_max", 10), key=f"func_xmax_{i}")
+                
+                # Автосохранение
                 slide["visual_data"] = {
-                    "chart_type": chart_type,
+                    "chart_type": "function",
                     "title": slide.get("title", "График"),
-                    "x_label": x_label,
-                    "y_label": y_label,
-                    "categories": [p["x"] for p in valid_points],
-                    "series": [{"name": "Данные", "data": [p["y"] for p in valid_points]}]
+                    "formula": formula,
+                    "x_min": x_min,
+                    "x_max": x_max,
+                    "x_label": "X",
+                    "y_label": "Y"
                 }
-            
-            if st.button("➕ Добавить точку", key=f"add_point_{i}"):
-                st.session_state[f"points_list_{i}"].append({"x": "", "y": ""})
-                st.rerun()
+            else:
+                # --- ПОЛЯ ДЛЯ ТОЧЕК (bar/line/smooth) ---
+                # Названия осей
+                col_x, col_y = st.columns(2)
+                with col_x:
+                    x_label = st.text_input("Название оси X:", value=slide.get("visual_data", {}).get("x_label", "X"), key=f"diag_xlabel_{i}")
+                with col_y:
+                    y_label = st.text_input("Название оси Y:", value=slide.get("visual_data", {}).get("y_label", "Y"), key=f"diag_ylabel_{i}")
+                
+                # Инициализация точек
+                if f"points_list_{i}" not in st.session_state:
+                    existing_cats = slide.get("visual_data", {}).get("categories", [])
+                    existing_vals = slide.get("visual_data", {}).get("series", [{}])[0].get("data", []) if slide.get("visual_data", {}).get("series") else []
+                    if existing_cats and existing_vals:
+                        st.session_state[f"points_list_{i}"] = [{"x": str(x), "y": str(y)} for x, y in zip(existing_cats, existing_vals)]
+                    else:
+                        st.session_state[f"points_list_{i}"] = [{"x": "", "y": ""}, {"x": "", "y": ""}]
+                points = st.session_state[f"points_list_{i}"]
+                
+                # --- ЗАГОЛОВКИ ПОЛЕЙ ЗАВИСЯТ ОТ ТИПА ---
+                if chart_type == "pie":
+                    label_x = "Сектор"
+                    label_y = "Значение"
+                else:
+                    label_x = "X"
+                    label_y = "Y"
+                # -----------------------------------------
+                
+                st.markdown(f"**Точки ({label_x}, {label_y}):**")
+                for j in range(len(points)):
+                    col_x_val, col_y_val = st.columns(2)
+                    with col_x_val:
+                        points[j]["x"] = st.text_input(f"{label_x}{j+1}", value=points[j]["x"], key=f"point_x_{i}_{j}", label_visibility="collapsed", placeholder="например: 1.5")
+                    with col_y_val:
+                        points[j]["y"] = st.text_input(f"{label_y}{j+1}", value=points[j]["y"], key=f"point_y_{i}_{j}", label_visibility="collapsed", placeholder="например: 10")
+                
+                # Автосохранение
+                valid_points = [p for p in points if p["x"] and p["y"]]
+                if valid_points:
+                    slide["visual_data"] = {
+                        "chart_type": chart_type,
+                        "title": slide.get("title", "График"),
+                        "x_label": x_label,
+                        "y_label": y_label,
+                        "categories": [p["x"] for p in valid_points],
+                        "series": [{"name": "Данные", "data": [p["y"] for p in valid_points]}]
+                    }
+                
+                if st.button("➕ Добавить точку", key=f"add_point_{i}"):
+                    st.session_state[f"points_list_{i}"].append({"x": "", "y": ""})
+                    st.rerun()
         # ------------------------------------------
         
         col1, col2 = st.columns([1, 2])

@@ -183,9 +183,54 @@ def diagram_agent(data: dict, filename: str, bg_color: str = "#ffffff", text_col
     title = data.get("title", "График")
     print(f"   📊 [DIAGRAM] Обработка графика: {title} ({chart_type})")
 
-    # Если это круговая диаграмма, отдаем данные для нативного pptx
+    # --- КРУГОВАЯ ДИАГРАММА (PNG) ---
     if chart_type == "pie":
-        return data
+        categories = data.get("categories", [])
+        series = data.get("series", [])
+        
+        # Защита: если series — список чисел, оборачиваем в одну серию
+        if series and all(isinstance(x, (int, float)) for x in series):
+            series = [{"name": "Данные", "data": series}]
+        
+        if not categories or not series:
+            # Заглушка
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.text(0.5, 0.5, "Нет данных для диаграммы", ha='center', va='center', fontsize=20, color=text_color, transform=ax.transAxes)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            print(f"   ⚠️ [DIAGRAM] Нет данных для pie, сохранена заглушка: {filename}")
+            return filename
+        
+        try:
+            values = _clean_numeric_data(series[0].get("data", []))
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.pie(
+                values,
+                labels=categories,
+                autopct='%1.1f%%',
+                textprops={'color': text_color, 'fontsize': 12},
+                startangle=90
+            )
+            ax.set_title(title, fontsize=14, color=text_color)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            print(f"   ✅ [DIAGRAM] Круговая диаграмма сохранена: {filename}")
+            return filename
+        except Exception as e:
+            print(f"   ⚠️ [DIAGRAM] Ошибка в pie: {e}")
+            # Заглушка
+            fig, ax = plt.subplots(figsize=(8, 6), facecolor=bg_color)
+            ax.set_facecolor(bg_color)
+            ax.text(0.5, 0.5, "Ошибка в данных", ha='center', va='center', fontsize=20, color=text_color, transform=ax.transAxes)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            return filename
+    # ---------------------------------
 
     # --- МАТЕМАТИЧЕСКАЯ ФУНКЦИЯ (плавная кривая) ---
     if chart_type == "function":
@@ -243,6 +288,11 @@ def diagram_agent(data: dict, filename: str, bg_color: str = "#ffffff", text_col
         try:
             x = np.array([float(val) for val in categories])
             y = np.array([float(val) for val in series[0].get("data", [])])
+            
+            # Удаляем дубликаты по X (оставляем первое вхождение)
+            _, unique_idx = np.unique(x, return_index=True)
+            x = x[unique_idx]
+            y = y[unique_idx]
             
             # Сортируем по X (важно для сплайна)
             sort_idx = np.argsort(x)
@@ -304,14 +354,33 @@ def diagram_agent(data: dict, filename: str, bg_color: str = "#ffffff", text_col
     else:
         clean_series = []
         for s in series:
-            # ЗАЩИТА: если элемент series — строка, превращаем в словарь
+            # ЗАЩИТА: если элемент series — строка
             if isinstance(s, str):
                 s = {"name": "Данные", "data": [s]}
+            # ЗАЩИТА: если элемент series — список (просто массив чисел)
+            elif isinstance(s, list):
+                s = {"name": "Данные", "data": s}
+            # ЗАЩИТА: если элемент series — не словарь (на всякий случай)
+            elif not isinstance(s, dict):
+                s = {"name": "Данные", "data": []}
+            # --- ОТЛАДКА ---
+            print(f"   🔍 [DEBUG] categories={categories}")
+            print(f"   🔍 [DEBUG] series={series}")
+            print(f"   🔍 [DEBUG] clean_series={clean_series}")
+            # ---------------
             clean_series.append({
                 "name": s.get("name", "Серия"), 
                 "data": _clean_numeric_data(s.get("data", []))
             })
-
+        # --- ЗАЩИТА: если данных нет — рисуем заглушку ---
+        if not clean_series or all(len(s["data"]) == 0 for s in clean_series):
+            ax.text(0.5, 0.5, "Нет данных для графика", ha='center', va='center', fontsize=20, color=text_color, transform=ax.transAxes)
+            plt.tight_layout()
+            plt.savefig(filename, dpi=100, facecolor=bg_color)
+            plt.close(fig)
+            print(f"   ⚠️ [DIAGRAM] Нет данных для bar/line, сохранена заглушка: {filename}")
+            return filename
+        # ---------------------------------------------------
         if chart_type == "line":
             for s in clean_series:
                 ax.plot(categories, s["data"], marker='o', label=s["name"], linewidth=2)
@@ -365,7 +434,8 @@ def stylist_agent(user_request: str) -> dict:
         3. Не используй одни и те же цвета для разных тем.
         4. Контраст: тёмный фон → светлый текст, светлый фон → тёмный текст.
         5. style_prompt: опиши стиль для картинок (например, "photorealistic, cinematic, dark cosmic", "flat vector, bright colors, cartoon", "vintage, sepia, historical").
-
+        6. ВАЖНО: верни РОВНО ОДИН объект (не список, не массив). Не предлагай несколько вариантов — только один финальный стиль.
+        
         Шрифты (только из списка):
         - "arial.ttf"
         - "calibri.ttf"
@@ -387,11 +457,35 @@ def stylist_agent(user_request: str) -> dict:
     if not json_match:
         raise ValueError(f"Стилист не вернул JSON. Ответ: {response}")
     
-    try:
-        data = json.loads(json_match.group())
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Ошибка парсинга JSON стилиста: {e}. Ответ: {response}")
+    json_str = json_match.group()
     
+    # --- ЧИСТКА ОТ НЕВИДИМЫХ СИМВОЛОВ ---
+    json_str = json_str.replace('\u00A0', ' ')
+    json_str = json_str.replace('\u200B', '')
+    json_str = json_str.replace('\uFEFF', '')
+    json_str = json_str.replace('\u2028', ' ')
+    json_str = json_str.replace('\u2029', ' ')
+    json_str = json_str.replace('\u2018', "'")
+    json_str = json_str.replace('\u2019', "'")
+    json_str = json_str.replace('\u201C', '"')
+    json_str = json_str.replace('\u201D', '"')
+    json_str = re.sub(r'\s+([,:])', r'\1', json_str)
+    # --------------------------------------------------
+    
+    try:
+        data = json.loads(json_str)
+    except json.JSONDecodeError as e:
+        print(f"   ❌ [JSON-STYLIST] Ошибка в позиции {e.pos}. Фрагмент: ...{json_str[max(0, e.pos-50):e.pos+50]}...")
+        raise ValueError(f"Ошибка парсинга JSON стилиста: {e}. Ответ: {response}")
+
+    # --- ЗАЩИТА: если стилист вернул список, берём первый элемент ---
+    if isinstance(data, list):
+        if not data:
+            raise ValueError("Стилист вернул пустой список.")
+        print(f"   ⚠️ [STYLIST] Модель вернула список из {len(data)} вариантов. Беру первый.")
+        data = data[0]
+    # --------------------------------------------------------------
+
     return data
 
 # ============================================================
@@ -401,65 +495,131 @@ def stylist_agent(user_request: str) -> dict:
 def text_agent(user_request: str) -> dict:
     """Генерирует структуру презентации с английскими промптами для картинок."""
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Ты — генератор презентаций. Верни ТОЛЬКО валидный JSON, без пояснений.
+    ("system", """Ты — генератор презентаций. Верни ТОЛЬКО валидный JSON, без пояснений.
 
-        Формат:
-        {{
-            "title_mode": "default" | "none" | "standard",
-            "first_slide_is_title": true | false,
-            "presentation_title": "Название",
-            "title_slide_content": "Автор, город, дата (если указаны)",
-            "slides": [
-                {{"title": "Заголовок", "content": "Текст", "visual_type": "generated|stock|diagram|table|none", "visual_data": "данные"}}
-            ]
-        }}
+    Формат:
+    {{
+        "title_mode": "default" | "none" | "standard",
+        "first_slide_is_title": true | false,
+        "presentation_title": "Название",
+        "title_slide_content": "Автор, город, дата (если указаны)",
+        "slides": [
+            {{"title": "Заголовок", "content": "Текст", "visual_type": "generated|stock|diagram|table|none", "visual_data": "данные"}}
+        ]
+    }}
 
-        КРИТИЧЕСКОЕ ПРАВИЛО:
-        - Не используй переносы строк (Enter) и LaTeX-символы (\\n, \\pi, \\frac) внутри значений.
-        - Весь текст — в одну строку.
+    КРИТИЧЕСКОЕ ПРАВИЛО:
+    - Не используй переносы строк (Enter) и LaTeX-символы (\\n, \\pi, \\frac) внутри значений.
+    - Весь текст — в одну строку.
 
-        ТИТУЛЬНЫЙ ЛИСТ:
-        1. Не говорили про титульный → title_mode: "default", first_slide_is_title: false.
-        2. Первый слайд в списке — «титульный» → title_mode: "none", first_slide_is_title: true.
-        3. Отдельно просят титульный, темы с 1-го → title_mode: "standard", first_slide_is_title: false.
-        4. Сказали «без титульного» → title_mode: "none", first_slide_is_title: false.
-        (Если указан автор/город — запиши в title_slide_content).
+    ТИТУЛЬНЫЙ ЛИСТ:
+    1. Не говорили про титульный → title_mode: "default", first_slide_is_title: false.
+    2. Первый слайд в списке — «титульный» → title_mode: "none", first_slide_is_title: true.
+    3. Отдельно просят титульный, темы с 1-го → title_mode: "standard", first_slide_is_title: false.
+    4. Сказали «без титульного» → title_mode: "none", first_slide_is_title: false.
+    (Если указан автор/город — запиши в title_slide_content).
 
-        СЛАЙДЫ:
-        - Заголовки: до 9 слов, без точек и двоеточий.
-        - content: если указано количество предложений — следуй; иначе 6-7.
-        - visual_type:
-          - "generated" — художественная картинка (промпт на английском, до 10 слов). 
-            Используй по умолчанию для всех текстовых слайдов, если пользователь не просил иное.
-          - "stock" — точная схема/портрет (запрос на русском).
-          - "diagram" — график (объект с chart_type, title, categories, series).
-          - "table" — таблица (объект с columns, rows, title).
-          - "none" — без картинки. Используй ТОЛЬКО если пользователь явно просит слайд без картинки.
-        - ВАЖНО: «схему» или «принцип работы» → stock, а не diagram.
+    СЛАЙДЫ:
+    - Заголовки: до 9 слов, без точек и двоеточий.
+    - content: если указано количество предложений — следуй; иначе 6-7.
+    - visual_type:
+      - "generated" — художественная картинка (промпт на английском, до 10 слов). 
+        Используй по умолчанию для всех текстовых слайдов, если пользователь не просил иное.
+      - "stock" — точная схема/портрет (запрос на русском).
+      - "diagram" — график (объект с chart_type: bar|line|smooth|function|pie, title, и данными).
+      - "table" — таблица (объект с columns, rows, title).
+      - "none" — без картинки. Используй ТОЛЬКО если пользователь явно просит слайд без картинки.
+    - ВАЖНО: «схему» или «принцип работы» → stock, а не diagram.
 
-        ПРАВИЛО ДЛЯ "table":
-        visual_data = {{"columns": [...], "rows": [[...], [...]], "title": "..."}}
-        Количество элементов в строке = количеству столбцов.
+    ПРАВИЛО ПРИОРИТЕТА (ОЧЕНЬ ВАЖНО):
+    - Если пользователь ЯВНО назвал тип визуала для слайда (например, «пай», «круговая», «функция», «график», «таблица», «схема»), используй ИМЕННО ЭТОТ тип, даже если он кажется менее логичным.
+    - Пример: «1 слайд — функция, 2 — диаграмма, 3 — пай» → слайд 1: chart_type="function", слайд 2: chart_type="bar", слайд 3: chart_type="pie".
+    - Если пользователь НЕ назвал тип явно — выбери САМ, исходя из данных и логики.
 
-        ПРАВИЛО ДЛЯ ФУНКЦИЙ:
-        Если просят график функции (синусоида, парабола, гипербола, косинус, логарифм):
-        visual_type: "diagram", visual_data = {{"chart_type": "function", "title": "...", "formula": "sin(x)", "x_min": -10, "x_max": 10, "x_label": "X", "y_label": "Y"}}
-        Формулы: "sin(x)", "cos(x)", "x**2", "1/x", "sqrt(x)", "log(x)", "exp(x)".
+    ПРАВИЛО ДЛЯ "table":
+    visual_data = {{"columns": [...], "rows": [[...], [...]], "title": "..."}}
+    Количество элементов в строке = количеству столбцов.
 
-        ВАЖНО ДЛЯ ДЕТЕЙ:
-        Если аудитория — дети (малыши, школьники), НЕ используй "diagram". Только "generated" или "none"."""),
-        ("user", "{input}")
-    ])
+    ПРАВИЛО ДЛЯ "diagram":
+    visual_data = {{
+        "chart_type": "bar" | "line" | "smooth" | "function" | "pie",
+        "title": "Название графика",
+        ... (поля зависят от chart_type, см. ниже)
+    }}
+
+    --- Для chart_type "bar" / "line" / "smooth" ---
+    visual_data = {{
+        "chart_type": "bar" | "line" | "smooth",
+        "title": "Название",
+        "x_label": "Ось X",
+        "y_label": "Ось Y",
+        "categories": ["Категория 1", "Категория 2", ...],
+        "series": [{{"name": "Название серии", "data": [число1, число2, ...]}}]
+    }}
+    ВАЖНО: series — это ВСЕГДА список словарей, а не список чисел!
+    Количество чисел в "data" ДОЛЖНО совпадать с количеством "categories".
+
+    --- Для chart_type "function" ---
+    visual_data = {{
+        "chart_type": "function",
+        "title": "Название",
+        "formula": "sin(x)",
+        "x_min": -10,
+        "x_max": 10,
+        "x_label": "X",
+        "y_label": "Y"
+    }}
+    Формулы: "sin(x)", "cos(x)", "x**2", "1/x", "sqrt(x)", "log(x)", "exp(x)".
+    ВАЖНО: для "function" НЕ ИСПОЛЬЗУЙ "categories" и "series"!
+
+    --- Для chart_type "pie" ---
+    visual_data = {{
+        "chart_type": "pie",
+        "title": "Название",
+        "categories": ["Сектор 1", "Сектор 2", ...],
+        "series": [{{"name": "Данные", "data": [значение1, значение2, ...]}}]
+    }}
+    ВАЖНО: для "pie" ОБЯЗАТЕЛЬНО нужны "categories" и "series" (как для "bar")!
+    "function" НЕ ИСПОЛЬЗУЙ для "pie"!
+
+    ПРИМЕР ДЛЯ "bar":
+    visual_data = {{
+        "chart_type": "bar",
+        "title": "Продажи по кварталам",
+        "x_label": "Квартал",
+        "y_label": "Продажи",
+        "categories": ["Q1", "Q2", "Q3", "Q4"],
+        "series": [{{"name": "Продажи", "data": [150, 220, 180, 300]}}]
+    }}
+
+    ВАЖНО ДЛЯ ДЕТЕЙ:
+    Если аудитория — дети (малыши, школьники), НЕ используй "diagram". Только "generated" или "none"."""),
+    ("user", "{input}")
+])
     
     chain = prompt | llm | StrOutputParser()
     response = chain.invoke({"input": user_request})
+    
     
     json_match = re.search(r'\{.*\}', response, re.DOTALL)
     if not json_match:
         raise ValueError(f"Текстовик не вернул JSON. Ответ: {response}")
     
+    json_str = json_match.group()
+    
+    # --- ЧИСТКА ОТ НЕВИДИМЫХ СИМВОЛОВ ---
+    # Убираем неразрывные пробелы, zero-width space, BOM и т.п.
+    json_str = json_str.replace('\u00A0', ' ')   # неразрывный пробел
+    json_str = json_str.replace('\u200B', '')    # zero-width space
+    json_str = json_str.replace('\uFEFF', '')    # BOM
+    json_str = json_str.replace('\u2028', ' ')   # line separator
+    json_str = json_str.replace('\u2029', ' ')   # paragraph separator
+    # Убираем пробелы перед запятыми и двоеточиями (на всякий случай)
+    json_str = re.sub(r'\s+([,:])', r'\1', json_str)
+    # --------------------------------------------------
+    
     try:
-        data = json.loads(json_match.group())
+        data = json.loads(json_str)
     except json.JSONDecodeError as e:
         raise ValueError(f"Ошибка парсинга JSON текстовика: {e}. Ответ: {response}")
     
@@ -679,8 +839,11 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
         img_filename = os.path.join(img_dir, f"slide_{i+1}.png")
         image_added = False
         
-        # --- ПРОВЕРКА КЭША ---
-        if os.path.exists(img_filename):
+        # --- ПРОВЕРКА КЭША (только для generated/stock) ---
+        # Для diagram/table/function кэш не используем — данные могли измениться
+        use_cache = visual_type in ("generated", "stock") and os.path.exists(img_filename)
+        
+        if use_cache:
             print(f"   ✅ [CACHE] Слайд {i+1}. Использую готовую картинку.")
             image_added = True
         else:
@@ -706,28 +869,7 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
                 else:
                     print(f"   📊 [DIAGRAM] Слайд {i+1}: {visual_data.get('title', 'График')}")
                     result = diagram_agent(visual_data, img_filename, bg_color=bg_color, text_color=text_color, font_name=font_name)
-                    
-                    if isinstance(result, dict): # Нативная круговая диаграмма
-                        chart_data = CategoryChartData()
-                        chart_data.categories = result["categories"]
-                        clean_data = _clean_numeric_data(result["series"][0]["data"])
-                        chart_data.add_series(result["series"][0]["name"], clean_data)
-                        
-                        x, y, cx, cy = Inches(0.5), Inches(1.5), Inches(5), Inches(5)
-                        graphic_frame = slide.shapes.add_chart(XL_CHART_TYPE.PIE, x, y, cx, cy, chart_data)
-                        chart = graphic_frame.chart
-                        chart.has_title = True
-                        chart.chart_title.text_frame.text = result["title"]
-                        
-                        plot = chart.plots[0]
-                        plot.has_data_labels = True
-                        data_labels = plot.data_labels
-                        data_labels.show_percentage = True
-                        data_labels.show_category_name = True
-                        data_labels.show_value = False
-                        image_added = False
-                    else:
-                        image_added = True
+                    image_added = True
             elif visual_type == "table":
                 # Защита: если visual_data не словарь — рисуем заглушку
                 if not isinstance(visual_data, dict):
@@ -910,9 +1052,22 @@ def regenerate_text(slide_data: dict, user_prompt: str = "") -> str:
 def regenerate_image(slide_data: dict, user_prompt: str = "", filename: str = "temp_slide.png") -> str:
     """Перегенерирует картинку для одного слайда (с учётом типа визуала)."""
     visual_type = slide_data.get("visual_type", "generated")
-    old_prompt = slide_data.get("visual_data", "")
-    
-    # Если есть пожелание пользователя — просим текстовика перевести и сократить
+    visual_data = slide_data.get("visual_data", {})
+
+    # --- ДЛЯ ГРАФИКОВ/ТАБЛИЦ/ФУНКЦИЙ: перерисовываем через diagram_agent ---
+    if visual_type in ("diagram", "table", "function"):
+        if os.path.exists(filename):
+            os.remove(filename)
+        if isinstance(visual_data, dict):
+            diagram_agent(visual_data, filename, bg_color="#ffffff", text_color="#000000")
+        else:
+            image_agent("Нет данных", filename)
+        return filename
+    # -------------------------------------------------------------------
+
+    # --- ДЛЯ КАРТИНОК (generated/stock): старый путь через SD/stock ---
+    old_prompt = visual_data if isinstance(visual_data, str) else ""
+
     if user_prompt:
         fix_prompt = f"""Переведи пожелание пользователя на английский и преврати его в короткий промпт для Stable Diffusion (не более 10 слов, только ключевые теги через запятую).
         Пожелание: "{user_prompt}"
@@ -934,7 +1089,7 @@ def regenerate_image(slide_data: dict, user_prompt: str = "", filename: str = "t
     else:
         new_prompt = f"{old_prompt}, {user_prompt_en}" if user_prompt_en else old_prompt
         image_agent(new_prompt, filename, seed=hash(new_prompt) % 100000)
-        
+
     return filename
 
 # ============================================================
