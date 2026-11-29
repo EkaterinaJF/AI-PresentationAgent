@@ -28,7 +28,8 @@ from scipy.interpolate import make_interp_spline
 llm = ChatOllama(
     model="rusmind",
     base_url="http://127.0.0.1:11434",
-    temperature=0.3
+    temperature=0.3,
+    num_predict=8192
 )
 
 # ============================================================
@@ -539,6 +540,11 @@ def text_agent(user_request: str) -> dict:
     ПРАВИЛО ДЛЯ "table":
     visual_data = {{"columns": [...], "rows": [[...], [...]], "title": "..."}}
     Количество элементов в строке = количеству столбцов.
+    ВАЖНО: для таблиц с МНОГИМИ строками (например, температура по городам и дням, продажи по месяцам и категориям) используй ШИРОКИЙ формат:
+        - города/категории — в СТРОКАХ
+        - дни/месяцы — в СТОЛБЦАХ
+        Пример: columns = ["Город", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], rows = [["Москва", "12", "14", ...], ["Санкт-Петербург", "16", ...]]
+        НЕ используй длинный формат (каждый день — отдельная строка), если можно использовать широкий!
 
     ПРАВИЛО ДЛЯ "diagram":
     visual_data = {{
@@ -649,14 +655,19 @@ def controller_agent(data: dict, user_request: str = "") -> dict:
         print("   ⚠️ Контроллер: Конфликт! title_mode='standard' и first_slide_is_title=True одновременно.")
         print("   🔧 Исправляю: отключаю first_slide_is_title, слайды не трогаю.")
         data["first_slide_is_title"] = False
-        # НЕ удаляем слайд! (было data["slides"].pop(0), убрали)
     # ---------------------------------------------------
+
+    # --- ЦИКЛ ПО СЛАЙДАМ ---
+    for i, slide in enumerate(data.get("slides", [])):
+        visual_type = slide.get("visual_type", "none")
+        visual_data = slide.get("visual_data", "")
         
         # --- ОТЛАДКА: смотрим, что приходит для таблиц ---
         if visual_type == "table":
             print(f"   🔍 [DEBUG] Слайд {i+1}. visual_type={visual_type}, visual_data (первые 200 символов)={str(visual_data)[:200]}")
-            
-        # --- ПАРСИНГ HTML-ТАБЛИЦЫ (если текстовик прислал строку с тегами) ---
+        # -------------------------------------------------
+        
+        # --- ПАРСИНГ HTML-ТАБЛИЦЫ ---
         if visual_type == "table" and isinstance(visual_data, str) and "<table>" in visual_data:
             print(f"   🔄 Контроллер: Парсю HTML-таблицу для слайда {i+1}.")
             import re
@@ -677,6 +688,7 @@ def controller_agent(data: dict, user_request: str = "") -> dict:
                 }
                 print(f"   ✅ Контроллер: HTML-таблица распарсена ({len(rows)} строк, {len(columns)} столбцов).")
         # ----------------------------------------------------------------------
+        
         # --- ПРИНУДИТЕЛЬНОЕ ОПРЕДЕЛЕНИЕ МАТЕМАТИЧЕСКОЙ ФУНКЦИИ ---
         if visual_type == "diagram":
             title_lower = slide.get("title", "").lower()
@@ -707,6 +719,7 @@ def controller_agent(data: dict, user_request: str = "") -> dict:
                     "y_label": "Y"
                 }
         # -----------------------------------------------------------
+        
         # Проверяем только промпты для Stable Diffusion
         if visual_type == "generated":
             words = visual_data.split()
@@ -722,6 +735,7 @@ def controller_agent(data: dict, user_request: str = "") -> dict:
                 print(f"   ✅ Контроллер: Промпт исправлен -> {new_prompt}")
     
     return data
+
 
 # ============================================================
 # 8. АГЕНТ-СБОРЩИК
@@ -881,7 +895,6 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
                     
                     columns = visual_data.get("columns", [])
                     rows = visual_data.get("rows", [])
-                    table_title = visual_data.get("title", "Таблица")
                     
                     if not columns or not rows:
                         print(f"   ⚠️ [TABLE] Слайд {i+1}. Нет данных для таблицы. Пропускаю.")
@@ -891,27 +904,73 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
                         num_rows = len(rows) + 1  # +1 для заголовка
                         num_cols = len(columns)
                         
-                        # Позиция и размеры таблицы (левая половина слайда)
+                        # --- ДИНАМИЧЕСКАЯ ШИРИНА СТОЛБЦОВ С ЛИМИТАМИ ---
+                        max_widths = []
+                        for col_idx in range(num_cols):
+                            if col_idx == 0:
+                                max_widths.append(3.5)  # лимит для первого столбца
+                            else:
+                                max_widths.append(2.5)  # лимит для остальных
+                        
+                        ideal_widths = []
+                        for col_idx in range(num_cols):
+                            texts_in_col = [str(columns[col_idx])] if col_idx < len(columns) else []
+                            for row in rows:
+                                if col_idx < len(row):
+                                    texts_in_col.append(str(row[col_idx]))
+                            max_len = max(len(t) for t in texts_in_col) if texts_in_col else 0
+                            estimated_width = max_len * 0.12   # ← было 0.10, стало 0.12
+                            ideal_widths.append(estimated_width)
+                        
+                        final_widths = []
+                        for col_idx in range(num_cols):
+                            w = min(ideal_widths[col_idx], max_widths[col_idx])
+                            w = max(w, 0.8)   # было 0.6 → 0.8
+                            final_widths.append(w)
+                        
+                        total_width = sum(final_widths)
+                        slide_width = 12.33
+                        
+                        if total_width > slide_width:
+                            ratio = slide_width / total_width
+                            final_widths = [w * ratio for w in final_widths]
+                            total_width = sum(final_widths)  # ← обновляем
+                        
+                        # Сохраняем актуальную ширину для блока 2.4
+                        table_total_width = total_width
+                        
+                        # Создаём таблицу с расчётной шириной
                         left = Inches(0.5)
                         top = Inches(1.5)
-                        width = Inches(5.5)
-                        height = Inches(4.5)
-                        
-                        # Добавляем таблицу на слайд
-                        table_shape = slide.shapes.add_table(num_rows, num_cols, left, top, width, height)
+                        # height не задаём жёстко — PowerPoint сам увеличит строки при переносе
+                        table_shape = slide.shapes.add_table(num_rows, num_cols, left, top, Inches(sum(final_widths)), Inches(4.5))
                         table = table_shape.table
+
+                        # --- ЦВЕТ ГРАНИЦ ТАБЛИЦЫ ---
+                        from pptx.oxml.ns import qn
+                        
+                        # Устанавливаем ширину каждого столбца
+                        for col_idx, w in enumerate(final_widths):
+                            table.columns[col_idx].width = Inches(w)
+                        
+                        # Шрифт: чем больше столбцов, тем мельче
+                        if num_cols <= 4:
+                            font_size = 14
+                        elif num_cols <= 6:
+                            font_size = 12
+                        else:
+                            font_size = 10
+                        # ------------------------------------------------
                         
                         # Заполняем заголовок
                         for col_idx, col_name in enumerate(columns):
                             cell = table.cell(0, col_idx)
                             cell.text = str(col_name)
-                            # Форматирование заголовка
                             for paragraph in cell.text_frame.paragraphs:
                                 for run in paragraph.runs:
                                     run.font.bold = True
-                                    run.font.size = Pt(14)
+                                    run.font.size = Pt(font_size)
                                     run.font.color.rgb = RGBColor(*hex_to_rgb(text_color))
-                            # Заливка заголовка
                             cell.fill.solid()
                             cell.fill.fore_color.rgb = RGBColor(*hex_to_rgb(bg_color))
                         
@@ -921,16 +980,48 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
                                 cell = table.cell(row_idx, col_idx)
                                 cell_value = str(row_data[col_idx]) if col_idx < len(row_data) else ""
                                 cell.text = cell_value
-                                # Форматирование ячейки
                                 for paragraph in cell.text_frame.paragraphs:
                                     for run in paragraph.runs:
-                                        run.font.size = Pt(12)
+                                        run.font.size = Pt(font_size - 1)  # чуть мельче заголовка
                                         run.font.color.rgb = RGBColor(*hex_to_rgb(text_color))
-                                # Заливка ячейки
                                 cell.fill.solid()
                                 cell.fill.fore_color.rgb = RGBColor(*hex_to_rgb(bg_color))
                         
-                        image_added = False  # Таблица уже на слайде, картинку не вставляем
+                        # Цвет границ: контрастный к фону
+                        # Если фон тёмный — границы светлые, если светлый — тёмные
+                        bg_rgb = hex_to_rgb(bg_color)
+                        # Яркость фона (0-255)
+                        bg_brightness = (bg_rgb[0] * 299 + bg_rgb[1] * 587 + bg_rgb[2] * 114) / 1000
+                        if bg_brightness < 128:
+                            # Тёмный фон → светлые границы
+                            border_color = "FFFFFF"
+                        else:
+                            # Светлый фон → тёмные границы
+                            border_color = "000000"
+                        
+                        # Применяем границы ко всем ячейкам
+                        for row in table.rows:
+                            for cell in row.cells:
+                                tcPr = cell._tc.get_or_add_tcPr()
+                                # Добавляем границы (left, right, top, bottom)
+                                for border_name in ["a:lnL", "a:lnR", "a:lnT", "a:lnB"]:
+                                    # Удаляем старую границу, если есть
+                                    for old in tcPr.findall(qn(border_name)):
+                                        tcPr.remove(old)
+                                    # Создаём новую
+                                    ln = tcPr.makeelement(qn(border_name), {
+                                        'w': '12700',  # толщина 1pt (в EMU)
+                                        'cap': 'flat',
+                                        'cmpd': 'sng',
+                                        'algn': 'ctr'
+                                    })
+                                    solidFill = ln.makeelement(qn('a:solidFill'), {})
+                                    srgbClr = solidFill.makeelement(qn('a:srgbClr'), {'val': border_color})
+                                    solidFill.append(srgbClr)
+                                    ln.append(solidFill)
+                                    tcPr.insert(0, ln)
+                        # ---------------------------------
+                        image_added = False
         # -----------------------------------------------------------
         
         # 2.3. Вставка картинки (с сохранением пропорций)
@@ -959,7 +1050,14 @@ def builder_agent(data: dict, style: dict, filename: str = "presentation.pptx") 
         
         # 2.4. Вставка текста (всегда)
         content = slide_data.get("content", "")
-        if content:
+                
+        # --- ПРОВЕРКА: если таблица широкая, текст не вставляем ---
+        table_is_wide = False
+        if visual_type == "table" and table_total_width > 5.0:   # порог 5.0
+            table_is_wide = True
+        # --------------------------------------------------------
+        
+        if content and not table_is_wide:   # ← текст вставляется, только если таблица НЕ широкая
             base_size = 24 
             actual_font_size = base_size
             
